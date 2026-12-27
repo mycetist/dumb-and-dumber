@@ -1,46 +1,19 @@
-# Dumb and Dumber
+# Dumb and Dumber: web build
 
-A two-character platformer for the browser. You move one character with the keyboard and
-tell the other one what to do, in Russian. Speech recognition runs entirely in the browser.
+A browser port of the Python game on `main`, written by Claude. This branch exists only for
+the web version: https://mycetist.github.io/dumb-and-dumber/
 
-| Key | Action |
-|---|---|
-| A / D / W | move and jump |
-| Space (hold) | talk to the bot: «беги вправо две секунды и прыгни» |
-| Q | pull the bot over with the rope |
-| Z (hold) | zoom out |
-| R | restart the level |
+## What changed
 
-Add `?voice=0` to the address to drive the bot with the arrow keys instead.
+| | Original | Web |
+|---|---|---|
+| Game | Python, raylib | TypeScript, a small raylib stand-in on WebGL 2 (`src/engine`) |
+| Speech to text | Whisper large-v3-turbo | [Vosk small Russian](https://huggingface.co/alphacep/vosk-model-small-ru) (Apache 2.0) on ONNX Runtime, in a worker |
+| Text to commands | Qwen3-4B | hand-written parser (`src/voice/commands.ts`) |
 
-## Development
+Physics, levels and art are the same, and `tests/original.test.ts` checks the port frame by frame
+against recordings of the original. Everything runs client-side. `?voice=0` switches the bot to arrow keys.
 
-```
-npm install
-npm run dev     # local server
-npm test        # includes a frame-by-frame comparison with the original Python game
-npm run build   # production build in dist/
-```
+## Running
 
-## Deployment
-
-Every push to `web-port` builds and publishes the game through `.github/workflows/deploy.yml`.
-In the repository settings, set Pages → Source to "GitHub Actions" once.
-
-## Levels
-
-Levels are `levels/1.json`, `levels/2.json` and so on; new files are picked up automatically.
-A block is `[x, y, width, height, ...tags]`:
-
-- `finish` - finish block
-- `nograss` - block without grass
-- `notouch` - no collision
-- `spikes` - kills on touch
-- `bg` - drawn faded, behind the characters
-- `signrestart`, `signq`, `signzoom`, `signgg` - signs
-
-## Credits
-
-The speech model in `public/models` is [vosk-model-small-ru](https://huggingface.co/alphacep/vosk-model-small-ru)
-by Alpha Cephei (Apache 2.0), in the
-[ONNX int8 version](https://huggingface.co/csukuangfj/vosk-model-small-ru).
+`npm install`, then `npm run dev`. `npm test` runs the tests, and pushing to `web-port` deploys.

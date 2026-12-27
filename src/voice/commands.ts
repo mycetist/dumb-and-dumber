@@ -1,36 +1,147 @@
+import { readNumber, withFraction } from './numbers'
+
 export type CommandType = 'Left' | 'Right' | 'Jump'
 export interface Command { type: CommandType; duration: [start: number, end: number] }
-
-// Word stems rather than whole words, because short commands are often transcribed
-// slightly wrong: "вправый", "прыгня", "ипрыгни".
-const ACTIONS: [CommandType, RegExp][] = [
-  ['Jump', /прыг|прыж|скач|скак|скок/],
-  ['Left', /лев|назад/],
-  ['Right', /прав(?!ил|д|ь)|впер[её]д/],
-]
-const MOVE_VERB = /^(по|про|при|за|до|от|пере)?(бег|беж|ид[иеёу]|йд[иеёу]|топа|шаг|двига|двин|ход)/
-const SEPARATOR = /^(и|а|потом|затем|после|дальше|далее|снова|опять|еще|теперь)$/
-
-const VAGUE_DURATIONS: [RegExp, number][] = [
-  [/^очень (долго|далеко)/, 15],
-  [/^(долго|подольше|хорошенько|далеко|подальше)/, 8],
-  [/^(пар[ауы]|несколько) секунд/, 2.5],
-  [/^(немно|недолго|слегка|недалеко)/, 0.8],
-  [/^(чуть чуть|чуть|чуточку|быстр|мгновенно|капельку)/, 0.3],
-]
-
-const NUMBERS: Record<string, number> = {
-  пол: 0.5, полсекунды: 0.5, полторы: 1.5, полтора: 1.5,
-  один: 1, одна: 1, одну: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7,
-  восемь: 8, девять: 9, десять: 10, пятнадцать: 15, двадцать: 20, тридцать: 30,
-}
 
 const DEFAULT_DURATION = 1
 const LONE_WORD_DURATION = 0.3 // just "вправо" is a nudge
 const MIN_DURATION = 0.2
 const MAX_DURATION = 5
 
-interface Action { type: CommandType; duration: number | null; clause: number }
+// Step 1: words to meanings.
+
+type Token =
+  | { kind: 'action'; type: CommandType }
+  | { kind: 'duration' | 'delay' | 'times'; value: number }
+  | { kind: 'separator' | 'verb' | 'not' | 'continue' | 'back' | 'together' | 'before' }
+
+const duration = (value: number): Token[] => [{ kind: 'duration', value }]
+const action = (type: CommandType): Token[] => [{ kind: 'action', type }]
+
+// The first match wins. Mostly word stems, because short commands are often transcribed
+// slightly wrong: "вправый", "прыгня", "ипрыгни".
+const PATTERNS: [RegExp, Token[]][] = [
+  [/^очень (долго|далеко)/, duration(15)],
+  [/^(долго|подольше|хорошенько|далеко|подальше|пока( не)?|до (упора|конца|края|стены))(?= |$)/, duration(8)],
+  [/^(пар[ауы]|несколько) секунд\S*/, duration(2.5)],
+  [/^(немно\S*|недолго|слегка|недалеко)/, duration(0.8)],
+  [/^(чуть чуть|чуть\S*|чуточку|быстр\S*|мгновенно|капельку)/, duration(0.3)],
+  [/^(перед этим|до этого|но сначала)/, [{ kind: 'before' }]],
+  [/^(на (бегу|ходу)|продолжа\S*|не (останавлива|перестава|прекраща)\S*)/, [{ kind: 'continue' }]],
+  [/^(одновременно|вместе с \S+|при этом)/, [{ kind: 'together' }]],
+  [/^(и|а|но|потом|затем|после|дальше|далее|снова|опять|еще|теперь)(?= |$)/, [{ kind: 'separator' }]],
+  [/^не(?= |$)/, [{ kind: 'not' }]],
+  [/^\S*прыг(ая|ивая)(?= |$)/, [{ kind: 'together' }, ...action('Jump')]],
+  [/^\S*(прыг|прыж|скач|скак|скок)\S*/, action('Jump')],
+  [/^\S*лев\S*|^назад/, action('Left')],
+  [/^\S*прав(?!ил|д|ь)\S*|^вперед/, action('Right')],
+  [/^(вернись|вернуться|возвращ\S*|обратно)/, [{ kind: 'back' }]],
+  [/^(по|про|при|за|до|от|пере|раз)?(бег|беж|ид[иеутя]|йд[иеу]|топа|шаг|двига|двин|ход|лети|лете)\S*/, [{ kind: 'verb' }]],
+]
+
+function tokenize(words: string[]): Token[] {
+  const tokens: Token[] = []
+  for (let i = 0; i < words.length;) {
+    const delayed = words[i] === 'через'
+    const amount = readAmount(words, delayed ? i + 1 : i)
+    if (amount) {
+      tokens.push({ kind: delayed && amount.kind === 'duration' ? 'delay' : amount.kind, value: amount.value })
+      i += amount.length + (delayed ? 1 : 0)
+      continue
+    }
+    const rest = words.slice(i).join(' ')
+    const match = PATTERNS.map(([pattern, meaning]) => ({ text: rest.match(pattern)?.[0], meaning })).find(({ text }) => text)
+    if (match) tokens.push(...match.meaning)
+    i += match?.text?.split(' ').length ?? 1
+  }
+  return tokens
+}
+
+/** Reads "две с половиной секунды", "секунду", "три раза" or "дважды". */
+function readAmount(words: string[], i: number): { kind: 'duration' | 'times'; value: number; length: number } | null {
+  const word = words[i] ?? ''
+  if (word === 'дважды') return { kind: 'times', value: 2, length: 1 }
+  if (word === 'трижды') return { kind: 'times', value: 3, length: 1 }
+  if (word === 'полсекунды') return { kind: 'duration', value: 0.5, length: 1 }
+  if (/^сек(унд|$)/.test(word)) return { kind: 'duration', ...withFraction(words, i, 1, 1) }
+  if (/^минут/.test(word)) return { kind: 'duration', value: 60, length: 1 }
+
+  const number = readNumber(words, i)
+  if (!number) return null
+  const { value, length } = number
+  const unit = words[i + length] ?? ''
+  if (/^раз(а|ик|ика)?$/.test(unit)) return { kind: 'times', value: Math.min(value, 10), length: length + 1 }
+  if (/^минут/.test(unit)) return { kind: 'duration', value: value * 60, length: length + 1 }
+  return { kind: 'duration', value, length: length + (/^сек/.test(unit) ? 1 : 0) }
+}
+
+// Step 2: meanings to actions, one clause at a time.
+
+interface Action {
+  type: CommandType
+  duration: number | null
+  delay: number | null // "через секунду": counted from the start of the previous move
+  together: boolean // at the same time as the previous move
+}
+
+const isMove = (item: Action) => item.type !== 'Jump'
+
+function splitClauses(tokens: Token[]): Token[][] {
+  const clauses: Token[][] = [[]]
+  for (const token of tokens) {
+    const clause = clauses.at(-1)!
+    const has = (kind: Token['kind']) => clause.some((other) => other.kind === kind)
+    // A second verb starts a new clause, except in "прыгни, продолжая идти вправо".
+    if (token.kind === 'separator' || token.kind === 'before'
+      || ((token.kind === 'verb' || token.kind === 'delay') && has('action') && !has('continue'))) clauses.push([])
+    if (token.kind !== 'separator') clauses.at(-1)!.push(token)
+  }
+  return clauses
+}
+
+function readClause(tokens: Token[], previousMove: Action | undefined): { actions: Action[]; unused: number | null } {
+  const actions: Action[] = []
+  const has = (kind: Token['kind']) => tokens.some((token) => token.kind === kind)
+  const together = has('together')
+  let pending: number | null = null // a duration said before its direction
+  let delay: number | null = null
+  let repeat = 1
+  let negated = false
+
+  const add = (type: CommandType) => {
+    actions.push({ type, duration: type === 'Jump' ? null : pending, delay, together: together && type === 'Jump' })
+    if (type !== 'Jump') pending = null
+    delay = null
+  }
+
+  for (const token of tokens) {
+    if (token.kind === 'not') negated = true
+    else if (token.kind === 'delay') delay = token.value
+    else if (token.kind === 'times') repeat = token.value
+    else if (token.kind === 'duration') {
+      const last = actions.at(-1)
+      if (last && isMove(last) && last.duration === null) last.duration = token.value
+      else pending = token.value
+    } else if (token.kind === 'action') {
+      if (!negated) add(token.type)
+      negated = false
+    }
+  }
+
+  // "прыгни на бегу", "продолжай идти", "вернись": the direction follows from the last move.
+  if (previousMove && !actions.some(isMove)) {
+    if (has('continue')) add(previousMove.type)
+    else if (has('back')) add(previousMove.type === 'Left' ? 'Right' : 'Left')
+  }
+
+  // "прыгни вправо два раза" repeats the jump.
+  const repeated = actions.findIndex((item) => !isMove(item))
+  const index = repeated === -1 ? 0 : repeated
+  if (actions[index]) {
+    for (let n = 1; n < repeat; n++) actions.splice(index, 0, { ...actions[index] })
+  }
+  return { actions, unused: pending }
+}
 
 /** Turns a Russian phrase such as "беги вправо две секунды и прыгни" into timed commands. */
 export function extractCommands(text: string): Command[] {
@@ -38,94 +149,50 @@ export function extractCommands(text: string): Command[] {
     .replace(/[^а-я0-9.]+|\.(?!\d)/g, ' ').trim().split(' ')
 
   const actions: Action[] = []
-  let clause = 0
-  let clauseHasAction = false
-  let negated = false
-  let repeat = 1
-  let pending: number | null = null // a duration said before its direction
-
-  const nextClause = () => {
-    clause++
-    clauseHasAction = false
-    negated = false
-    repeat = 1
-  }
-  const setDuration = (seconds: number) => {
+  let lastClauseStart = 0
+  for (const clause of splitClauses(tokenize(words))) {
+    const found = readClause(clause, actions.findLast(isMove))
     const last = actions.at(-1)
-    if (last && last.clause === clause && last.type !== 'Jump' && last.duration === null) last.duration = seconds
-    else pending = seconds
-  }
-
-  for (let i = 0; i < words.length;) {
-    const word = words[i]
-    const rest = words.slice(i).join(' ')
-
-    if (SEPARATOR.test(word)) { nextClause(); i++; continue }
-    if (word === 'не') { negated = true; i++; continue }
-    if (MOVE_VERB.test(word) && clauseHasAction) nextClause()
-
-    const vague = VAGUE_DURATIONS.find(([pattern]) => pattern.test(rest))
-    if (vague) {
-      setDuration(vague[1])
-      i += rest.match(vague[0])![0].split(' ').length
+    if (found.actions.length === 0) {
+      // "беги вправо, и подольше"
+      if (last && isMove(last)) last.duration ??= found.unused
       continue
     }
-
-    const amount = parseAmount(words, i)
-    if (amount) {
-      if (amount.unit === 'times') {
-        const last = actions.at(-1)
-        if (last?.clause === clause) for (let n = 1; n < amount.value; n++) actions.push({ ...last })
-        else repeat = amount.value
-      } else {
-        setDuration(amount.value)
-      }
-      i += amount.length
-      continue
+    if (clause[0].kind === 'before') {
+      actions.splice(lastClauseStart, 0, ...found.actions)
+    } else {
+      lastClauseStart = actions.length
+      actions.push(...found.actions)
     }
-
-    const type = ACTIONS.find(([, stem]) => stem.test(word))?.[0]
-    if (type) {
-      if (!negated) {
-        const duration = type === 'Jump' ? null : pending
-        if (type !== 'Jump') pending = null
-        for (let n = 0; n < repeat; n++) actions.push({ type, duration, clause })
-      }
-      clauseHasAction = true
-      negated = false
-      repeat = 1
-    }
-    i++
   }
 
-  const fallback = words.length === 1 ? LONE_WORD_DURATION : DEFAULT_DURATION
-  let time = 0
-  return actions.map(({ type, duration }) => {
-    const start = time
-    if (type !== 'Jump') time += Math.max(MIN_DURATION, Math.min(MAX_DURATION, duration ?? fallback))
-    return { type, duration: [round(start), round(time)] }
-  })
+  return schedule(actions, words.length === 1 ? LONE_WORD_DURATION : DEFAULT_DURATION)
 }
 
-/** Reads "две с половиной секунды", "5 секунд", "секунду", "три раза" or "дважды". */
-function parseAmount(words: string[], i: number): { value: number; unit: 'seconds' | 'times'; length: number } | null {
-  if (words[i] === 'дважды') return { value: 2, unit: 'times', length: 1 }
-  if (words[i] === 'трижды') return { value: 3, unit: 'times', length: 1 }
-  if (/^(секунд|сек$)/.test(words[i])) return { value: 1, unit: 'seconds', length: 1 }
-  if (/^минут/.test(words[i])) return { value: 60, unit: 'seconds', length: 1 }
-
-  let value = NUMBERS[words[i]] ?? (/^\d/.test(words[i]) ? parseFloat(words[i]) : NaN)
-  if (Number.isNaN(value)) return null
-  let length = 1
-  if (words[i + length] === 'с' && /^половин/.test(words[i + length + 1] ?? '')) {
-    value += 0.5
-    length += 2
-  }
-  const unit = words[i + length] ?? ''
-  if (/^раз/.test(unit)) return { value: Math.min(value, 10), unit: 'times', length: length + 1 }
-  if (/^минут/.test(unit)) return { value: value * 60, unit: 'seconds', length: length + 1 }
-  if (/^сек/.test(unit)) length++
-  return { value, unit: 'seconds', length }
+function schedule(actions: Action[], defaultDuration: number): Command[] {
+  const commands: Command[] = []
+  let time = 0
+  let moveStart = 0
+  actions.forEach((item, i) => {
+    const { type, delay } = item
+    const hasMoved = actions.slice(0, i).some(isMove)
+    if (type === 'Jump') {
+      let start = time
+      if (hasMoved && item.together) start = moveStart
+      else if (delay !== null) start = moveStart + delay
+      time = Math.max(time, start)
+      commands.push({ type, duration: [round(start), round(start)] })
+    } else {
+      if (delay !== null) time = Math.max(time, moveStart + delay)
+      moveStart = time
+      // "беги вправо, через две секунды прыгни": keep running until the jump.
+      const untilNext = actions[i + 1]?.delay ?? null
+      const seconds = item.duration ?? untilNext ?? defaultDuration
+      time += Math.max(MIN_DURATION, Math.min(MAX_DURATION, seconds))
+      commands.push({ type, duration: [round(moveStart), round(time)] })
+    }
+  })
+  return commands
 }
 
 const round = (value: number) => Math.round(value * 100) / 100
