@@ -24,7 +24,7 @@ npm run build   # production build in dist/
 
 ## Deployment
 
-Every push to `main` builds and publishes the game through `.github/workflows/deploy.yml`.
+Every push to `web-port` builds and publishes the game through `.github/workflows/deploy.yml`.
 In the repository settings, set Pages → Source to "GitHub Actions" once.
 
 ## Levels
